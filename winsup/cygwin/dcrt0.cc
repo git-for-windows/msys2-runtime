@@ -490,7 +490,20 @@ static void
 initial_env ()
 {
   if (GetEnvironmentVariableA ("CYGWIN_TESTING", NULL, 0))
-    _cygwin_testing = 1;
+    {
+      char hook[16] = "";
+
+      _cygwin_testing = 1;
+      /* Single-shot test hook, see singlestep_test_hook () */
+      if (GetEnvironmentVariableA ("CYGWIN_TEST_SINGLESTEP", hook,
+				   sizeof hook) < sizeof hook)
+	_cygwin_test_singlestep = !strcmp (hook, "timeout") ? 1
+				  : !strcmp (hook, "inflight") ? 2
+				  : !strcmp (hook, "register") ? 3 : 0;
+#ifdef __x86_64__
+      singlestep_test_register ();
+#endif
+    }
 
 #ifdef DEBUGGING
   char buf[PATH_MAX];

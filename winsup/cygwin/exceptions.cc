@@ -918,6 +918,35 @@ sig_handle_tty_stop (int sig, siginfo_t *, void *)
 } /* end extern "C" */
 
 #ifdef __x86_64__
+/* TEST HOOKS for winsup.api/singlestep-timeout.c, singlestep-inflight.c and
+   singlestep-unload.cc.  They do nothing unless _cygwin_testing is set and
+   the test that spawned this process asked for one by setting
+   CYGWIN_TEST_SINGLESTEP, which initial_env() reads once into
+   _cygwin_test_singlestep.  A hook fires once.  It reports back through
+   Win32 environment variables, which the test reads with
+   GetEnvironmentVariableA().  */
+enum { SS_TEST_TIMEOUT = 1, SS_TEST_INFLIGHT = 2, SS_TEST_REGISTER = 3 };
+static volatile bool NO_COPY singlestep_test_fired;
+
+static bool
+singlestep_test_hook (int which)
+{
+  if (!_cygwin_testing || _cygwin_test_singlestep != which)
+    return false;
+  _cygwin_test_singlestep = 0;
+  singlestep_test_fired = true;
+  SetEnvironmentVariableA ("CYGWIN_TEST_SINGLESTEP_HOOK", "1");
+  return true;
+}
+
+/* interrupt_now() gave up waiting for the single step. */
+static void
+singlestep_test_timed_out ()
+{
+  if (singlestep_test_fired)
+    SetEnvironmentVariableA ("CYGWIN_TEST_SINGLESTEP_TIMEOUT", "1");
+}
+
 /* Number of threads with singlestep_armed set.  The handler runs for every
    exception of every thread, but it only looks at the thread's TLS while some
    step is armed, and then only if that thread's TLS is initialized: _my_tls
@@ -958,6 +987,13 @@ singlestep_handler (EXCEPTION_POINTERS *ep)
     return EXCEPTION_CONTINUE_SEARCH;
   if (!me.singlestep_armed)
     return EXCEPTION_CONTINUE_SEARCH;
+
+  /* TEST HOOK: arrive late, after interrupt_now() has given up waiting,
+     i.e. has cleared suspend_on_exception.  The bound keeps a broken hook
+     from hanging the test.  */
+  if (me.suspend_on_exception && singlestep_test_hook (SS_TEST_INFLIGHT))
+    for (int n = 0; me.suspend_on_exception && n < 5000; n++)
+      Sleep (1);
 
   /* suspend_on_exception is set while interrupt_now() waits for the step;
      if it has stopped waiting, the step is consumed here all the same. */
@@ -1015,10 +1051,11 @@ singlestep_continue_handler (EXCEPTION_POINTERS *ep)
 /* Both handlers are registered on the first interrupt_now() that needs them
    and kept while the DLL is loaded: a step still in flight when
    interrupt_now() gives up must find them in place.  Registered only from
-   interrupt_now(), in the signal thread, under the target's tls lock, so no
-   locking is needed; removed only by singlestep_handler_unregister() when the
-   DLL is unloaded with FreeLibrary.  NO_COPY, as a forked child does not
-   inherit the registration. */
+   interrupt_now(), in the signal thread, under the target's tls lock, or by
+   the test hook singlestep_test_register() before the signal thread is
+   started, so no locking is needed; removed only by
+   singlestep_handler_unregister() when the DLL is unloaded with FreeLibrary.
+   NO_COPY, as a forked child does not inherit the registration. */
 static PVOID NO_COPY singlestep_veh;
 static PVOID NO_COPY singlestep_vch;
 
@@ -1048,6 +1085,17 @@ singlestep_handler_unregister ()
       RemoveVectoredContinueHandler (singlestep_vch);
       singlestep_vch = NULL;
     }
+}
+
+/* TEST HOOK for winsup.api/singlestep-unload.cc: register the handler as
+   interrupt_now() does on the first signal that needs it, so that the
+   test can unload the DLL with the handler in place.  Called from
+   initial_env(), before the signal thread is started.  */
+void
+singlestep_test_register ()
+{
+  if (singlestep_test_hook (SS_TEST_REGISTER))
+    register_singlestep_handler ();
 }
 #endif
 
@@ -1092,6 +1140,9 @@ _cygtls::interrupt_now (CONTEXT *cx, siginfo_t& si, void *handler,
 	  in_singlestep_handler = false;
 	  bool bool_false = false;
 	  NTSTATUS status = STATUS_SUCCESS;
+	  /* TEST HOOK: the ResumeThread below leaves the thread suspended.  */
+	  if (singlestep_test_hook (SS_TEST_TIMEOUT))
+	    SuspendThread (*this);
 	  ResumeThread (*this);
 	  while (!in_singlestep_handler && NT_SUCCESS (status))
 	    {
@@ -1132,6 +1183,7 @@ _cygtls::interrupt_now (CONTEXT *cx, siginfo_t& si, void *handler,
 		  if (SetThreadContext (*this, cx))
 		    singlestep_disarm (*this);
 		}
+	      singlestep_test_timed_out (); /* TEST HOOK */
 	      return false; /* Not interrupted */
 	    }
 	  if (!got_context)
