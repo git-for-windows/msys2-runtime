@@ -205,6 +205,12 @@ public: /* Do NOT remove this public: line, it's a marker for gentls_offsets. */
   unsigned initialized;
   volatile bool suspend_on_exception;
   volatile bool in_singlestep_handler;
+  /* A single step requested by interrupt_now() is outstanding; consumed by
+     the VEH (or taken back by interrupt_now()) and counted in
+     singlestep_pending. */
+  volatile bool singlestep_armed;
+  /* The trap flag was set by us, not by a debugger, so we may clear it. */
+  volatile bool singlestep_tf_ours;
 
 public: /* Do NOT remove this public: line, it's a marker for gentls_offsets. */
   void init_thread (void *, DWORD (*) (void *, void *));

@@ -918,20 +918,136 @@ sig_handle_tty_stop (int sig, siginfo_t *, void *)
 } /* end extern "C" */
 
 #ifdef __x86_64__
+/* Number of threads with singlestep_armed set.  The handler runs for every
+   exception of every thread, but it only looks at the thread's TLS while some
+   step is armed, and then only if that thread's TLS is initialized: _my_tls
+   is arbitrary memory for threads Cygwin did not set up. */
+static volatile LONG NO_COPY singlestep_pending;
+
+/* Idempotent, also against the handler running concurrently. */
+static void
+singlestep_disarm (_cygtls& tls)
+{
+  if (__atomic_exchange_n (&tls.singlestep_armed, false, __ATOMIC_SEQ_CST))
+    InterlockedDecrement (&singlestep_pending);
+}
+
+/* ME is _my_tls.  It is at a fixed offset below the stack base.  For a
+   thread Cygwin did not set up, with a shallow stack, it may lie below
+   StackLimit, in memory that is not committed, and reading it would fault
+   inside the handlers.  So check that the start of the _cygtls is at or above
+   StackLimit, which means all of it, up to StackBase, is committed.  Unlike
+   DLL_THREAD_DETACH in dll_entry(), do not compare with the address of a
+   local variable: with sigaltstack the handlers can run on an alternate
+   stack, and Cygwin does not update the TEB for it. */
+static bool
+singlestep_tls_usable (_cygtls& me)
+{
+  return (PBYTE) &me >= (PBYTE) NtCurrentTeb ()->Tib.StackLimit
+	 && me.isinitialized ();
+}
+
 static LONG CALLBACK
 singlestep_handler (EXCEPTION_POINTERS *ep)
 {
-  if (_my_tls.suspend_on_exception)
+  if (!singlestep_pending)
+    return EXCEPTION_CONTINUE_SEARCH;
+
+  _cygtls& me = _my_tls;
+  if (!singlestep_tls_usable (me))
+    return EXCEPTION_CONTINUE_SEARCH;
+  if (!me.singlestep_armed)
+    return EXCEPTION_CONTINUE_SEARCH;
+
+  /* suspend_on_exception is set while interrupt_now() waits for the step;
+     if it has stopped waiting, the step is consumed here all the same. */
+  bool susp = me.suspend_on_exception;
+  bool ours = me.singlestep_tf_ours;
+  singlestep_disarm (me);
+  if (susp)
     {
-      _my_tls.in_singlestep_handler = true;
-      RtlWakeAddressSingle ((void *) &_my_tls.in_singlestep_handler);
-      while (_my_tls.suspend_on_exception)
+      me.in_singlestep_handler = true;
+      RtlWakeAddressSingle ((void *) &me.in_singlestep_handler);
+      while (me.suspend_on_exception)
 	; /* Don't call yield() to prevent the thread
 	     from being suspended in the kernel. */
-      if (ep->ExceptionRecord->ExceptionCode == (DWORD) STATUS_SINGLE_STEP)
-	return EXCEPTION_CONTINUE_EXECUTION;
+    }
+  /* The step is over, whatever raised this exception.  If we set TF, don't
+     let it in the context we return to cause another step; if a debugger
+     set it, leave it alone and behave as before. */
+  if (ours)
+    ep->ContextRecord->EFlags &= ~0x100;
+  if (ep->ExceptionRecord->ExceptionCode == (DWORD) STATUS_SINGLE_STEP
+      && (ours || susp))
+    return EXCEPTION_CONTINUE_EXECUTION;
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* Another vectored handler ahead of ours can consume the single step and
+   resume the thread.  Then singlestep_handler never runs and the step would
+   stay armed.  Windows calls the continue handlers for the context that is
+   about to be resumed, so disarm the step here.  Only for STATUS_SINGLE_STEP:
+   the dispatcher runs handlers with TF clear, so a nested exception inside
+   another handler is not our step, and a fault of the stepped instruction
+   that another handler resolves keeps our TF and steps again, which reaches
+   singlestep_handler as before.  If singlestep_handler consumed the step, it
+   has disarmed already and this does nothing. */
+static LONG CALLBACK
+singlestep_continue_handler (EXCEPTION_POINTERS *ep)
+{
+  if (!singlestep_pending)
+    return EXCEPTION_CONTINUE_SEARCH;
+
+  _cygtls& me = _my_tls;
+  if (!singlestep_tls_usable (me))
+    return EXCEPTION_CONTINUE_SEARCH;
+  if (me.singlestep_armed
+      && ep->ExceptionRecord->ExceptionCode == (DWORD) STATUS_SINGLE_STEP)
+    {
+      bool ours = me.singlestep_tf_ours;
+      singlestep_disarm (me);
+      if (ours)
+	ep->ContextRecord->EFlags &= ~0x100;
     }
   return EXCEPTION_CONTINUE_SEARCH;
+}
+
+/* Both handlers are registered on the first interrupt_now() that needs them
+   and kept while the DLL is loaded: a step still in flight when
+   interrupt_now() gives up must find them in place.  Registered only from
+   interrupt_now(), in the signal thread, under the target's tls lock, so no
+   locking is needed; removed only by singlestep_handler_unregister() when the
+   DLL is unloaded with FreeLibrary.  NO_COPY, as a forked child does not
+   inherit the registration. */
+static PVOID NO_COPY singlestep_veh;
+static PVOID NO_COPY singlestep_vch;
+
+static bool
+register_singlestep_handler ()
+{
+  if (!singlestep_veh)
+    singlestep_veh = AddVectoredExceptionHandler (0, singlestep_handler);
+  if (!singlestep_vch)
+    singlestep_vch = AddVectoredContinueHandler (1,
+						 singlestep_continue_handler);
+  return singlestep_veh != NULL && singlestep_vch != NULL;
+}
+
+/* The handler lives in this DLL, so it must not stay registered after the
+   DLL has been unloaded with FreeLibrary. */
+void
+singlestep_handler_unregister ()
+{
+  if (singlestep_veh)
+    {
+      RemoveVectoredExceptionHandler (singlestep_veh);
+      singlestep_veh = NULL;
+    }
+  if (singlestep_vch)
+    {
+      RemoveVectoredContinueHandler (singlestep_vch);
+      singlestep_vch = NULL;
+    }
 }
 #endif
 
@@ -944,7 +1060,7 @@ _cygtls::interrupt_now (CONTEXT *cx, siginfo_t& si, void *handler,
   /* Delay the interrupt if we are
      1) somehow inside the DLL
      2) in a Windows DLL.  */
-  if (incyg || inside_kernel (cx))
+  if (incyg || singlestep_armed || inside_kernel (cx))
     interrupted = false;
   else
     {
@@ -961,9 +1077,17 @@ _cygtls::interrupt_now (CONTEXT *cx, siginfo_t& si, void *handler,
 	 and the thread can resume execution without unexpected crashes. */
       if (!inside_kernel (cx, true))
 	{
-	  HANDLE h_veh = AddVectoredExceptionHandler (0, singlestep_handler);
+	  if (!register_singlestep_handler ())
+	    return false; /* Not interrupted */
+	  /* TF may belong to a debugger (ssp does this): clear only our own. */
+	  bool tf_ours = !(cx->EFlags & 0x100);
+	  DWORD64 rip0 = cx->_CX_instPtr;
 	  cx->EFlags |= 0x100; /* Set TF (setup single step execution) */
-	  SetThreadContext (*this, cx);
+	  if (!SetThreadContext (*this, cx))
+	    return false; /* Not interrupted */
+	  singlestep_tf_ours = tf_ours;
+	  singlestep_armed = true;
+	  InterlockedIncrement (&singlestep_pending);
 	  suspend_on_exception = true;
 	  in_singlestep_handler = false;
 	  bool bool_false = false;
@@ -979,10 +1103,38 @@ _cygtls::interrupt_now (CONTEXT *cx, siginfo_t& si, void *handler,
 		break;
 	    }
 	  SuspendThread (*this);
-	  GetThreadContext (*this, cx);
-	  RemoveVectoredExceptionHandler (h_veh);
+	  bool got_context = GetThreadContext (*this, cx);
 	  suspend_on_exception = false;
 	  if (!NT_SUCCESS (status) || status == STATUS_TIMEOUT)
+	    {
+	      /* A step TF of a debugger is not ours to wait for: the debugger
+		 normally consumes it before we see it. */
+	      if (!tf_ours)
+		{
+		  singlestep_disarm (*this);
+		  return false; /* Not interrupted */
+		}
+	      /* The state is unknown without a context: leave the step armed,
+		 singlestep_handler consumes it when the thread is resumed. */
+	      if (!got_context)
+		return false; /* Not interrupted */
+	      /* A thread suspended in user mode after the trap is in the ntdll
+		 dispatcher, not on the stepped instruction.  So with TF still
+		 set and Rip unchanged the step has not started: take it back.
+		 Otherwise it is in flight, or the handler was late and has
+		 disarmed already, or another handler consumed it and
+		 singlestep_continue_handler has disarmed it: leave it to the
+		 handlers. */
+	      if (!in_singlestep_handler && cx->_CX_instPtr == rip0
+		  && (cx->EFlags & 0x100))
+		{
+		  cx->EFlags &= ~0x100;
+		  if (SetThreadContext (*this, cx))
+		    singlestep_disarm (*this);
+		}
+	      return false; /* Not interrupted */
+	    }
+	  if (!got_context)
 	    return false; /* Not interrupted */
 	}
 #endif
