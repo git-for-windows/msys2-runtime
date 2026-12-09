@@ -10,6 +10,7 @@ details. */
 #include "cygtls.h"
 #include "ntdll.h"
 #include "shared_info.h"
+#include "exception.h"
 
 static DWORD _my_oldfunc;
 
@@ -99,7 +100,13 @@ dll_entry (HANDLE h, DWORD reason, void *static_load)
       break;
     case DLL_PROCESS_DETACH:
       if (dynamically_loaded)
-	shared_destroy ();
+	{
+	  shared_destroy ();
+	  /* FreeLibrary (static_load == NULL), not process exit: drop the
+	     vectored continue handler, its code is about to be unmapped. */
+	  if (static_load == NULL)
+	    myfault_altstack_handler_unregister ();
+	}
       break;
     case DLL_THREAD_ATTACH:
       if (dll_finished_loading)
