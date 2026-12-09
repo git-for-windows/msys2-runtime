@@ -332,7 +332,8 @@ winsup_api_devdsp_LDADD = -lwinmm $(LDADD)
 
 # all tests
 TESTS = $(check_PROGRAMS) \
-	mingw/cygload
+	mingw/cygload \
+	mingw/unload-continue
 
 # expected fail tests
 XFAIL_TESTS = \
