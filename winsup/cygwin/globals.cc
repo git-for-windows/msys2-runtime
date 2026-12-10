@@ -94,6 +94,8 @@ _cygtls NO_COPY *_main_tls /* !globals.h */;
 bool NO_COPY cygwin_finished_initializing;
 
 bool NO_COPY _cygwin_testing;
+/* Single-shot test hook asked for by the test, see singlestep_test_hook () */
+int NO_COPY _cygwin_test_singlestep;
 
 char NO_COPY almost_null[1];
 
