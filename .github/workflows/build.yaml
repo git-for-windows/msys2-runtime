@@ -80,23 +80,13 @@ jobs:
             })
             return info.data.workflow_runs[0].id
       - name: get the ci-artifacts build's artifacts
-        shell: bash
-        run: |
-          run_id=${{ steps.ci-artifacts-run-id.outputs.result }} &&
-
-          curl -H "Authorization: token ${{secrets.GITHUB_TOKEN}}" \
-            -L https://api.github.com/repos/$G4W_SDK_REPO/actions/runs/$run_id/artifacts |
-          jq -r '.artifacts[] | [.name, .archive_download_url] | @tsv' |
-          tr -d '\r' |
-          while read name url
-          do
-            echo "$name"
-            curl -H "Authorization: token ${{secrets.GITHUB_TOKEN}}" \
-              -#sLo /tmp/"$name".zip "$url" &&
-            unzip -qo /tmp/"$name".zip ||
-            exit $?
-          done
-          ls -la
+        uses: actions/download-artifact@v8
+        with:
+          repository: ${{ env.G4W_SDK_REPO }}
+          run-id: ${{ steps.ci-artifacts-run-id.outputs.result }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          merge-multiple: true
+          path: ${{ github.workspace }}
       - uses: actions/download-artifact@v8
         with:
           name: install
