@@ -80,22 +80,50 @@ static void *_csbrk (int);
 #define somekinda_printf malloc_printf
 #endif
 
+/* In an AppContainer, the cygheap may have been moved (see cygheap_init),
+   and it contains pointers into itself, so it must be located at the
+   parent's address.  The parent has normally reserved the range in this
+   process already, so the reservation may fail.  The commit only succeeds
+   if the whole range is reserved.  If it fails, something else occupies the
+   range, so let the parent try again with a new process rather than
+   crash. */
+static void
+fixup_appcontainer_cygheap_in_child ()
+{
+  char *base = (char *) child_proc_info->cygheap;
+  SIZE_T commit_size = CYGHEAP_STORAGE_INITIAL - CYGHEAP_STORAGE_LOW;
+
+  if ((char *) child_proc_info->cygheap_max > base + commit_size)
+    commit_size = allocsize ((char *) child_proc_info->cygheap_max - base);
+  VirtualAlloc (base, CYGHEAP_STORAGE_HIGH - CYGHEAP_STORAGE_LOW,
+		MEM_RESERVE, PAGE_NOACCESS);
+  cygheap = (init_cygheap *) VirtualAlloc (base, commit_size, MEM_COMMIT,
+					   PAGE_READWRITE);
+  if (!cygheap)
+    TerminateProcess (GetCurrentProcess (), EXITCODE_RETRY);
+}
+
 /* Called by fork or spawn to reallocate cygwin heap */
 void
 cygheap_fixup_in_child (bool execed)
 {
-  SIZE_T commit_size = CYGHEAP_STORAGE_INITIAL - CYGHEAP_STORAGE_LOW;
+  if (appcontainer_sid ())
+    fixup_appcontainer_cygheap_in_child ();
+  else
+    {
+      SIZE_T commit_size = CYGHEAP_STORAGE_INITIAL - CYGHEAP_STORAGE_LOW;
 
-  if (child_proc_info->cygheap_max > (void *) CYGHEAP_STORAGE_INITIAL)
-    commit_size = allocsize ((char *) child_proc_info->cygheap_max
-                   - CYGHEAP_STORAGE_LOW);
-  cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
-					   CYGHEAP_STORAGE_HIGH
-					   - CYGHEAP_STORAGE_LOW,
-					   MEM_RESERVE, PAGE_NOACCESS);
-  cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
-					   commit_size, MEM_COMMIT,
-					   PAGE_READWRITE);
+      if (child_proc_info->cygheap_max > (void *) CYGHEAP_STORAGE_INITIAL)
+	commit_size = allocsize ((char *) child_proc_info->cygheap_max
+		       - CYGHEAP_STORAGE_LOW);
+      cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
+					       CYGHEAP_STORAGE_HIGH
+					       - CYGHEAP_STORAGE_LOW,
+					       MEM_RESERVE, PAGE_NOACCESS);
+      cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
+					       commit_size, MEM_COMMIT,
+					       PAGE_READWRITE);
+    }
   if (dynamically_loaded && execed)
     spawn_info->moreinfo->myself_pinfo = NULL;
   cygheap_max = child_proc_info->cygheap_max;
@@ -285,19 +313,56 @@ static const uint32_t bucket_val[NBUCKETS] = {
   131072, 196608, 262144, 393216, 524288, 786432, 1048576, 1572864
 };
 
+/* In an AppContainer, high-entropy ASLR may place the initial stack, TEB or
+   PEB in the cygheap range, so try the fallback slots, see memory_layout.h.
+   If none is free, fail cleanly rather than crash later.  Nothing is
+   initialized yet, so api_fatal can't be used. */
+static init_cygheap *
+reserve_appcontainer_cygheap ()
+{
+  const SIZE_T size = CYGHEAP_STORAGE_HIGH - CYGHEAP_STORAGE_LOW;
+
+  for (int slot = -1; slot < CYGHEAP_FALLBACK_SLOTS; slot++)
+    {
+      PVOID base = (PVOID) (slot < 0 ? CYGHEAP_STORAGE_LOW
+				     : CYGHEAP_FALLBACK_ADDRESS + slot * size);
+      if (VirtualAlloc (base, size, MEM_RESERVE, PAGE_NOACCESS))
+	{
+	  PVOID heap = VirtualAlloc (base, CYGHEAP_STORAGE_INITIAL
+					   - CYGHEAP_STORAGE_LOW,
+				     MEM_COMMIT, PAGE_READWRITE);
+	  if (heap)
+	    return (init_cygheap *) heap;
+	  break;
+	}
+    }
+
+  char buf[80];
+  DWORD len = __small_sprintf (buf, "Cygwin: cannot reserve the cygheap, "
+				    "Win32 error %u\n", GetLastError ());
+  WriteFile (GetStdHandle (STD_ERROR_HANDLE), buf, len, &len, NULL);
+  TerminateProcess (GetCurrentProcess (), STATUS_NO_MEMORY);
+  return NULL;
+}
+
 void
 cygheap_init ()
 {
   if (cygheap == &cygheap_dummy)
     {
-      cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
-					       CYGHEAP_STORAGE_HIGH
-					       - CYGHEAP_STORAGE_LOW,
-					       MEM_RESERVE, PAGE_NOACCESS);
-      cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
-					       CYGHEAP_STORAGE_INITIAL
-					       - CYGHEAP_STORAGE_LOW,
-					       MEM_COMMIT, PAGE_READWRITE);
+      if (appcontainer_sid ())
+	cygheap = reserve_appcontainer_cygheap ();
+      else
+	{
+	  cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
+						   CYGHEAP_STORAGE_HIGH
+						   - CYGHEAP_STORAGE_LOW,
+						   MEM_RESERVE, PAGE_NOACCESS);
+	  cygheap = (init_cygheap *) VirtualAlloc ((LPVOID) CYGHEAP_STORAGE_LOW,
+						   CYGHEAP_STORAGE_INITIAL
+						   - CYGHEAP_STORAGE_LOW,
+						   MEM_COMMIT, PAGE_READWRITE);
+	}
       cygheap_max = (char *) cygheap + sizeof (*cygheap);
       /* Default locale settings. */
       cygheap->locale.mbtowc = __utf8_mbtowc;
@@ -328,14 +393,20 @@ _csbrk (int sbs)
 {
   void *prebrk = cygheap_max;
   char *newbase = nextpage (prebrk);
+  /* In an AppContainer, the cygheap may have been moved, see
+     cygheap_init. */
+  char *initial = appcontainer_sid ()
+		  ? (char *) cygheap + (CYGHEAP_STORAGE_INITIAL
+					- CYGHEAP_STORAGE_LOW)
+		  : (char *) CYGHEAP_STORAGE_INITIAL;
   cygheap_max = (char *) cygheap_max + sbs;
   if (!sbs || newbase >= cygheap_max
-      || cygheap_max <= (void *) CYGHEAP_STORAGE_INITIAL)
+      || cygheap_max <= (void *) initial)
     /* nothing to do */;
   else
     {
-      if (prebrk <= (void *) CYGHEAP_STORAGE_INITIAL)
-	newbase = (char *) CYGHEAP_STORAGE_INITIAL;
+      if (prebrk <= (void *) initial)
+	newbase = initial;
 
       SIZE_T adjsbs = allocsize ((char *) cygheap_max - newbase);
       if (adjsbs && !VirtualAlloc (newbase, adjsbs, MEM_COMMIT, PAGE_READWRITE))

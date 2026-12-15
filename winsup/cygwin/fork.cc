@@ -93,7 +93,11 @@ has_aslr_risk ()
 static bool
 map_fork_executable (const PROCESS_INFORMATION &pi)
 {
-  if (!VirtualAllocEx (pi.hProcess, (PVOID) CYGHEAP_STORAGE_LOW,
+  /* In an AppContainer, the cygheap may have been moved, see
+     cygheap_init. */
+  PVOID cygheap_base = appcontainer_sid () ? (PVOID) cygheap
+					   : (PVOID) CYGHEAP_STORAGE_LOW;
+  if (!VirtualAllocEx (pi.hProcess, cygheap_base,
 		       CYGHEAP_STORAGE_HIGH - CYGHEAP_STORAGE_LOW,
 		       MEM_RESERVE, PAGE_NOACCESS))
     return false;
