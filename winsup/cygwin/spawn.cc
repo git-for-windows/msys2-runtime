@@ -739,9 +739,13 @@ child_info_spawn::worker (const char *prog_arg, const char *const *argv,
       /* With forced or high-entropy ASLR, the child's initial allocations
 	 or loader allocations may land in the cygheap range.  Reserve it before
 	 the loader runs.  If it's already taken, retry with a new process.
-	 Otherwise fail the spawn rather than start a child without it. */
+	 Otherwise fail the spawn rather than start a child without it.
+	 In an AppContainer, the cygheap may have been moved, see
+	 cygheap_init. */
+      PVOID cygheap_base = appcontainer_sid () ? (PVOID) ::cygheap
+					       : (PVOID) CYGHEAP_STORAGE_LOW;
       if (rc && aslr_risk && iscygwin () && (c_flags & CREATE_SUSPENDED)
-	  && !VirtualAllocEx (pi.hProcess, (PVOID) CYGHEAP_STORAGE_LOW,
+	  && !VirtualAllocEx (pi.hProcess, cygheap_base,
 			      CYGHEAP_STORAGE_HIGH - CYGHEAP_STORAGE_LOW,
 			      MEM_RESERVE, PAGE_NOACCESS))
 	{

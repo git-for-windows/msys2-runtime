@@ -889,12 +889,17 @@ format_process_maps (void *data, char *&destbuf)
   if (ReadProcessMemory (proc, &myself, &proc_pinfo, sizeof proc_pinfo, NULL))
     proc_pinfo.preserve ();
   /* The heap info on the cygheap is also in the same spot in each process
-     because the cygheap is located at the same address. */
+     because the cygheap is located at the same address.  In an AppContainer,
+     the cygheap may have been moved, see cygheap_init, so ask the process. */
+  init_cygheap *proc_cygheap = cygheap;
   user_heap_info user_heap;
   shared_region_info region_info;
-  ReadProcessMemory (proc, &cygheap->user_heap, &user_heap,
+  if (appcontainer_sid ())
+    ReadProcessMemory (proc, &cygheap, &proc_cygheap, sizeof proc_cygheap,
+		       NULL);
+  ReadProcessMemory (proc, &proc_cygheap->user_heap, &user_heap,
 		     sizeof user_heap, NULL);
-  ReadProcessMemory (proc, &cygheap->shared_regions, &region_info,
+  ReadProcessMemory (proc, &proc_cygheap->shared_regions, &region_info,
 		     sizeof region_info, NULL);
 
   off_t len = 0;
@@ -1102,7 +1107,7 @@ peb_teb_rinse_repeat:
 		    strcpy (posix_modname, "[procinfo]");
 		  else if (cur.abase == region_info.console_shared_addr)
 		    strcpy (posix_modname, "[cygwin-shared-console]");
-		  else if (cur.abase == (char *) cygheap)
+		  else if (cur.abase == (char *) proc_cygheap)
 		    strcpy (posix_modname, "[cygheap]");
 		  else if (cur.abase == user_heap.base)
 		    strcpy (posix_modname, "[heap]");

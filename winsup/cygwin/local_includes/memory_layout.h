@@ -40,6 +40,16 @@ details. */
 #define CYGHEAP_STORAGE_INITIAL		0x800300000UL
 #define CYGHEAP_STORAGE_HIGH		0xa00000000UL
 
+/* In an AppContainer, high-entropy ASLR may place the initial stack, TEB
+   and PEB of the root process of a Cygwin process tree in the cygheap
+   range.  In that case, the cygheap is moved to the first free one of
+   CYGHEAP_FALLBACK_SLOTS slots of the same size starting at
+   CYGHEAP_FALLBACK_ADDRESS, far above the area used by bottom-up ASLR, and
+   far below the mmap allocations growing down from MMAP_STORAGE_HIGH.
+   Child processes inherit the new address. */
+#define CYGHEAP_FALLBACK_ADDRESS	0x020000000000UL
+#define CYGHEAP_FALLBACK_SLOTS		64
+
 /* This is where the user heap starts.  There's no defined end address.
    The user heap pontentially grows into the mmap arena.  However,
    the user heap grows upwards and the mmap arena grows downwards,
