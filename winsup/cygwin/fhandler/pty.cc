@@ -3646,13 +3646,18 @@ fhandler_pty_slave::setup_pseudoconsole ()
      not to work as expected. To determine console mode, registry
      key ForceV2 in HKEY_CURRENT_USER\Console is checked. */
   reg_key reg (HKEY_CURRENT_USER, KEY_READ, L"Console", NULL);
-  if (reg.error ())
-    return false;
-  if (reg.get_dword (L"ForceV2", 1) == 0)
+
+  /* Check if HKCU\Console is readable.
+     This may not always be the case e.g. when running in an AppContainer.
+     In such case, we assume standard console mode. */
+  if (!reg.error ())
     {
-      termios_printf ("Pseudo console is disabled "
-		      "because the legacy console mode is enabled.");
-      return false;
+      if (reg.get_dword (L"ForceV2", 1) == 0)
+	{
+	  termios_printf ("Pseudo console is disabled "
+			  "because the legacy console mode is enabled.");
+	  return false;
+	}
     }
 
   /* Set switch_to_nat_pipe regardless whether stdin is the pty or not
