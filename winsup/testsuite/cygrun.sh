@@ -17,6 +17,9 @@ then
 elif [ "$1" = "./mingw/unload-continue" ]
 then
     $cygrun "$exe ./testinst/usr/bin/msys-2.0.dll"
+elif [ "$1" = "./mingw/singlestep-unload" ]
+then
+    $cygrun "$exe -cygwin ./testinst/usr/bin/msys-2.0.dll"
 else
     cygdrop $cygrun $exe
 fi
