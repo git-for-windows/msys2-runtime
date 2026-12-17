@@ -103,9 +103,14 @@ dll_entry (HANDLE h, DWORD reason, void *static_load)
 	{
 	  shared_destroy ();
 	  /* FreeLibrary (static_load == NULL), not process exit: drop the
-	     vectored continue handler, its code is about to be unmapped. */
+	     exception handlers, their code is about to be unmapped. */
 	  if (static_load == NULL)
-	    myfault_altstack_handler_unregister ();
+	    {
+#ifdef __x86_64__
+	      sigdelegate_handler_unregister ();
+#endif
+	      myfault_altstack_handler_unregister ();
+	    }
 	}
       break;
     case DLL_THREAD_ATTACH:
