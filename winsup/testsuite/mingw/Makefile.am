@@ -16,7 +16,7 @@ override CC = @MINGW_CC@
 override CXX = @MINGW_CXX@
 AM_CPPFLAGS =
 
-noinst_PROGRAMS = cygrun cygload
+noinst_PROGRAMS = cygrun cygload dynload-signal
 
 cygrun_SOURCES = \
 	../cygrun.c
@@ -24,3 +24,7 @@ cygrun_SOURCES = \
 cygload_SOURCES = \
 	../winsup.api/cygload.cc
 cygload_LDFLAGS=-static -Wl,-e,cygloadCRTStartup
+
+dynload_signal_SOURCES = \
+	../winsup.api/dynload-signal.cc
+dynload_signal_LDFLAGS = -static -Wl,-e,dynload_signal_CRTStartup
