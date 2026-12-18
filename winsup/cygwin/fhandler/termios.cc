@@ -323,6 +323,7 @@ fhandler_termios::process_sigs (char c, tty* ttyp, fhandler_termios *fh)
 {
   termios &ti = ttyp->ti;
   pid_t pgid = ttyp->pgid;
+  const bool is_intr = (ti.c_lflag & ISIG) && CCEQ (ti.c_cc[VINTR], c);
 
   /* The name *_nat stands for 'native' which means non-cygwin apps. */
   bool ctrl_c_event_sent = false;
@@ -339,7 +340,7 @@ fhandler_termios::process_sigs (char c, tty* ttyp, fhandler_termios *fh)
     {
       _pinfo *p = pids[i];
       if (c == '\003' && p && p->ctty == ttyp->ntty
-	  && (p->is_foreground_special_process (pgid)
+	  && (p->is_foreground_special_process (pgid, is_intr)
 	      || p->is_gdb_with_foreground_non_cygwin_inferior (pgid)))
 	{
 	  /* Ctrl-C event will be sent only to the processes attaching
@@ -433,7 +434,7 @@ fhandler_termios::process_sigs (char c, tty* ttyp, fhandler_termios *fh)
   if ((ti.c_lflag & ISIG) && need_send_sig)
     {
       int sig;
-      if (CCEQ (ti.c_cc[VINTR], c))
+      if (is_intr)
 	sig = SIGINT;
       else if (CCEQ (ti.c_cc[VQUIT], c))
 	sig = SIGQUIT;

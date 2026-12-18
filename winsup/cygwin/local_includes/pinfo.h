@@ -129,15 +129,17 @@ public:
   bool exists ();
   const char *_ctty (char *);
 
-  /* "Special" here means a non-cygwin process or a process whose parent
-     is not a cygwin process */
-  inline bool is_foreground_special_process (pid_t tty_pgid)
+  /* A native parent should see Ctrl-C only when it is an interrupt,
+     not when its Cygwin child reads it as data.  GDB needs the event
+     for its inferior regardless of the terminal settings. */
+  inline bool is_foreground_special_process (pid_t tty_pgid, bool is_intr)
   {
     if (pgid != tty_pgid) /* The process is background */
       return false;
-    if (!(process_state & PID_CYGPARENT))
+    if (process_state & PID_NOTCYGWIN)
       return true;
-    return !!(process_state & PID_NOTCYGWIN);
+    return !(process_state & PID_CYGPARENT)
+	   && (is_intr || is_cygwin_inferior_being_debugged ());
   }
   inline bool is_foreground_non_cygwin_process (pid_t tty_pgid)
   {
