@@ -1221,8 +1221,12 @@ fhandler_console::fix_tab_position (HANDLE h, DWORD owner)
   release_attach_mutex ();
 }
 
+/* Raise SIGWINCH if the window size has changed.  PROCESSED is the number
+   of records at the head of the input buffer which the caller has already
+   dealt with.  If this function returns true, it has discarded them, and
+   the caller must not use its copy of the input buffer any more. */
 bool
-fhandler_console::send_winch_maybe ()
+fhandler_console::send_winch_maybe (size_t processed)
 {
   SHORT y = con.dwWinSize.Y;
   SHORT x = con.dwWinSize.X;
@@ -1235,6 +1239,13 @@ fhandler_console::send_winch_maybe ()
       if (wincap.has_con_24bit_colors () && !con_is_legacy
 	  && wincap.has_con_broken_tabs ())
 	fix_tab_position (get_output_handle (), con.owner);
+      /* Discard the processed records while input_mutex is still held.
+	 Once it is released, cons_master_thread() or the signal handler
+	 may change the input buffer, so discarding them afterwards could
+	 hit unread key events instead.  Passing 0 to discard_key_events()
+	 has a special meaning, so avoid that. */
+      if (processed)
+	discard_key_events (processed);
       /* longjmp() may be called in the signal handler like less,
 	 so release input_mutex temporarily before kill_pgrp(). */
       release_input_mutex ();
@@ -1646,8 +1657,11 @@ fhandler_console::process_input_message (size_t len)
 	  break;
 
 	case MOUSE_EVENT:
-	  send_winch_maybe ();
 	    {
+	      /* On resize, leave this event in the input buffer.  It will be
+		 processed by the next call. */
+	      if (send_winch_maybe (i))
+		return input_processing;
 	      MOUSE_EVENT_RECORD& mouse_event = input_rec[i].Event.MouseEvent;
 	      /* As a unique guard for mouse report generation,
 		 call mouse_aware() which is common with select(), so the result
@@ -1832,7 +1846,7 @@ fhandler_console::process_input_message (size_t len)
 	  break;
 
 	case WINDOW_BUFFER_SIZE_EVENT:
-	  if (send_winch_maybe ())
+	  if (send_winch_maybe (i + 1))
 	    {
 	      stat = input_winch;
 	      goto out;
@@ -1868,8 +1882,10 @@ out:
   /* Discard processed record. */
   DWORD discard_len = min (total_read, i + 1);
   /* If input is signalled, do not discard input here because
-     discard_key_events() is already called from line_edit(). */
-  if (stat == input_signalled)
+     discard_key_events() is already called from line_edit().
+     The same applies to resizing, where it is already called from
+     send_winch_maybe(). */
+  if (stat == input_signalled || stat == input_winch)
     discard_len = 0;
   if (discard_len)
     discard_key_events (discard_len);
