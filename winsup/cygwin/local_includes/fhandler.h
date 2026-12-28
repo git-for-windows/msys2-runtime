@@ -2308,7 +2308,7 @@ private:
   void fixup_after_exec () {fixup_after_fork_exec (true);}
   void fixup_after_fork (HANDLE) {fixup_after_fork_exec (false);}
   void set_close_on_exec (bool val);
-  bool send_winch_maybe ();
+  bool send_winch_maybe (size_t processed);
   void setup ();
   bool set_unit ();
   static bool need_invisible (bool force = false);
