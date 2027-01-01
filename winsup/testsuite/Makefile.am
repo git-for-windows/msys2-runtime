@@ -48,7 +48,13 @@ check_PROGRAMS = \
 	winsup.api/semtest \
 	winsup.api/shmtest \
 	winsup.api/sigchld \
+	winsup.api/signal-fork-handler \
 	winsup.api/signal-into-win32-api \
+	winsup.api/singlestep-fault \
+	winsup.api/singlestep-inflight \
+	winsup.api/singlestep-nested-handler \
+	winsup.api/singlestep-other-handler \
+	winsup.api/singlestep-timeout \
 	winsup.api/systemcall \
 	winsup.api/user_malloc \
 	winsup.api/waitpid \
@@ -332,7 +338,10 @@ winsup_api_devdsp_LDADD = -lwinmm $(LDADD)
 
 # all tests
 TESTS = $(check_PROGRAMS) \
-	mingw/cygload
+	mingw/cygload \
+	mingw/dynload-signal \
+	mingw/unload-continue \
+	mingw/singlestep-unload
 
 # expected fail tests
 XFAIL_TESTS = \

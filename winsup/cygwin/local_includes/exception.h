@@ -39,6 +39,11 @@ public:
 };
 
 LONG CALLBACK myfault_altstack_handler (EXCEPTION_POINTERS *);
+void myfault_altstack_handler_register ();
+void myfault_altstack_handler_unregister ();
+#ifdef __x86_64__
+void sigdelegate_handler_unregister ();
+#endif
 
 class cygwin_exception
 {
